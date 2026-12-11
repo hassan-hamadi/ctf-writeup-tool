@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .session import Session, active_file, safe_name, sessions_root
 from .slicer import parse_cmds, slice_session
+from . import sync as syncmod
 
 STAGES = ["recon", "foothold", "user", "privesc", "root"]
 
@@ -90,6 +91,7 @@ def record_tab(s: Session) -> int:
     s.add_event("tab_close", tab=tab)
     if not s.is_active:
         slice_session(s)  # pick up this tab's now-complete recording
+        syncmod.sync_in_background()  # and push its last bytes
         return JOIN_STOPPED
     if result.returncode != 0 or time.monotonic() - started < 2:
         # Never close the user's terminal because the recorder crashed on start.
@@ -117,6 +119,7 @@ def cmd_start(a):
             print(f"[ctf] new session {s.box} ({s.path})")
         s.activate()
         s.add_event("start")
+    syncmod.start_autosync(s)
     record_tab(s)  # `ctf stop` already printed the summary
     sys.exit(0)
 
@@ -139,6 +142,9 @@ def cmd_stop(a):
     s.deactivate()
     slice_session(s)
     summary(s)
+    if syncmod.remote_url():
+        ok, msg = syncmod.run_and_record()
+        print(f"[ctf] {msg}" if ok else f"[ctf] sync failed: {msg}")
     if in_recorded_tab():
         print("[ctf] other recorded tabs end at their next prompt.")
 
@@ -165,6 +171,17 @@ def cmd_status(a):
     stage = next((e["stage"] for e in reversed(s.events()) if e["type"] == "mark"), "-")
     here = f"tab {os.environ['CTF_TAB']}" if in_recorded_tab() else "not recorded"
     print(f"session: {s.box}\nfolder:  {s.path}\nstage:   {stage}\ncommands: {n} in {len(s.tabs())} tab(s)\nthis terminal: {here}")
+    print(f"sync:    {sync_line()}")
+
+
+def sync_line() -> str:
+    if not syncmod.remote_url():
+        return "not set up"
+    st = syncmod.last_status()
+    if not st:
+        return "set up, not synced yet"
+    ago = int((time.time() - st["ts"]) / 60)
+    return f"{'ok' if st['ok'] else 'FAILED'}, {ago} min ago" + ("" if st["ok"] else f" ({st['msg']})")
 
 
 def cmd_mark(a):
@@ -260,6 +277,32 @@ def cmd_list(a):
         print(f"{p.parent.name}{mark}")
 
 
+def cmd_sync(a):
+    ok, msg = syncmod.run_and_record()
+    if not a.quiet or not ok:
+        print(f"[ctf] {msg}" if ok else f"ctf: sync failed: {msg}", file=sys.stdout if ok else sys.stderr)
+    sys.exit(0 if ok else 1)
+
+
+def cmd_remote(a):
+    if not a.url:
+        print(syncmod.remote_url() or "sync not set up")
+        return
+    try:
+        syncmod.setup_remote(a.url, Path(a.token_file).expanduser() if a.token_file else None)
+    except syncmod.SyncError as e:
+        die(str(e))
+    print(f"[ctf] sessions in {sessions_root()} now sync with {a.url}")
+
+
+def cmd_autosync(a):
+    syncmod.autosync_loop(a.session)
+
+
+def cmd_root(a):
+    print(sessions_root())
+
+
 def cmd_init(a):
     print(BASHRC_SNIPPET, end="")
 
@@ -309,6 +352,15 @@ def main(argv=None):
     sp.add_argument("box", nargs="?")
     add("slice", cmd_slice, "re-process recordings into commands.jsonl").add_argument("box", nargs="?")
     add("list", cmd_list, "list sessions")
+    add("sync", cmd_sync, "push and pull sessions with the private git repo").add_argument(
+        "--quiet", action="store_true", help="print only errors")
+    sp = add("remote", cmd_remote, "show or set the git repo sessions sync with")
+    sp.add_argument("url", nargs="?")
+    sp.add_argument("--token-file", help="file holding a GitHub token (used for https://github.com)")
+    add("root", cmd_root, "print the sessions folder")
+    sp = sub.add_parser("_autosync")  # internal: background syncer started by `ctf start`
+    sp.add_argument("session")
+    sp.set_defaults(fn=cmd_autosync)
     add("init", cmd_init, "print the .bashrc auto-join snippet").add_argument("shell", choices=["bash"])
     add("setup", cmd_setup, "add the auto-join snippet to ~/.bashrc")
 

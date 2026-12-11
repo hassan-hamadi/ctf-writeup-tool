@@ -6,7 +6,7 @@ Start a session and hack as usual. No command prefixes. Every command you run is
 
 Built for HackTheBox **Pwnbox** first; works on any Linux machine with bash.
 
-> **Status: early (terminal recording only).** See the [roadmap](#roadmap) for what's coming.
+> **Status: early (terminal recording + Pwnbox install and sync).** See the [roadmap](#roadmap) for what's coming.
 
 ## What it does today
 
@@ -15,7 +15,9 @@ Built for HackTheBox **Pwnbox** first; works on any Linux machine with bash.
 - **Every tab:** new terminals automatically join the active session (optional), each recorded separately.
 - **Your context:** stages (`mark`), notes, dead ends, and starring the command that worked.
 - **A timeline** (`ctf log`) that merges all tabs and notes in order.
-- **Plain files:** each session is a folder of JSON lines and recordings. Easy to grep, sync or put in git.
+- **Plain files:** each session is a folder of JSON lines and recordings. Easy to grep.
+- **Sync to a private git repo:** automatically every 5 minutes during a session and on `ctf stop`, so a Pwnbox that expires mid-box loses at most 5 minutes. Read your sessions on your own machine with `ctf log`.
+- **One-line install on Pwnbox.**
 
 ## Requirements
 
@@ -25,7 +27,15 @@ Built for HackTheBox **Pwnbox** first; works on any Linux machine with bash.
 
 ## Install
 
-### For testing (no system changes)
+### On Pwnbox (or any Debian-based Linux)
+
+```bash
+curl -sL https://raw.githubusercontent.com/hassan-hamadi/ctf-writeup-tool/main/install.sh | bash
+```
+
+It installs asciinema (apt) and ctf (in its own Python environment, linked to `/usr/local/bin/ctf`), turns on auto-join, and sets up sync (see [Sync](#sync-private-git-repo)). Run it on every new Pwnbox. After the first time it asks nothing, because your token and sessions live in `~/my_data`, which survives Pwnbox resets. Open new terminals after it finishes so they auto-join.
+
+### On your own machine (for development or testing)
 
 ```bash
 cd CTF-Writeup-Tool
@@ -48,6 +58,30 @@ ctf setup
 ```
 
 This adds a small marked block (`# >>> ctf auto-join >>>`) to the end of `~/.bashrc`. While a session is active, every new terminal you open is recorded into it. Re-run `ctf setup` after updating ctf: it replaces an outdated block in place.
+
+## Sync (private git repo)
+
+Sessions contain flags and passwords, so they sync to a **private** repo of yours, never this one. The sessions folder itself is a git clone of that repo.
+
+**One-time setup:**
+
+1. Create the private repo (on your own machine, with GitHub CLI):
+   ```bash
+   gh repo create ctf-sessions --private
+   ```
+2. Create a **fine-grained token** for Pwnbox: GitHub → Settings → Developer settings → Fine-grained tokens → *Generate new token*.
+   - **Repository access:** *Only select repositories* → `ctf-sessions`
+   - **Permissions:** *Contents* → **Read and write**
+   - Set an expiry you're comfortable with. You can revoke it any time.
+3. Run the installer on Pwnbox and paste the token when asked (input is hidden). It's saved to `~/my_data/.ctf/token` (readable only by you), and git reads it from there. It's never put in a URL or in git config.
+4. On your own machine, point your local sessions folder at the same repo. This uses your normal git login:
+   ```bash
+   ctf remote https://github.com/<you>/ctf-sessions.git
+   ```
+
+**Then:** while a session is active, it syncs every 5 minutes in the background and again on `ctf stop`. `ctf sync` syncs right now; on your own machine it pulls in sessions recorded on Pwnbox. `ctf status` shows when the last sync happened and whether it worked.
+
+Each machine only writes the sessions it records, so syncing from several machines doesn't conflict. `commands.jsonl` is rebuilt on each machine and isn't synced.
 
 ## Quick start
 
@@ -75,7 +109,7 @@ ctf stop                  # end the session
 | `ctf start <box>` | Start a session (or resume an existing one) and record this terminal |
 | `ctf stop` | End the session. Every recorded tab stops at its next prompt |
 | `ctf join` | Record this terminal into the active session (auto-join does this for you) |
-| `ctf status` | Active session, current stage, command count, whether this terminal is recorded |
+| `ctf status` | Active session, current stage, command count, whether this terminal is recorded, last sync |
 | `ctf mark <stage> [text]` | Mark a stage: `recon`, `foothold`, `user`, `privesc`, `root` (others allowed) |
 | `ctf note <text>` | Timestamped note |
 | `ctf deadend <text>` | Something you tried that didn't work, and why |
@@ -83,6 +117,9 @@ ctf stop                  # end the session
 | `ctf log [box] [-o [N]]` | Timeline of commands, stages, notes and dead ends. `-o` shows the first N output lines (default 5) |
 | `ctf show <ref> [box]` | Full output of one command. Refs look like `1:12` (tab 1, command 12) and appear in `ctf log` |
 | `ctf list` | All sessions |
+| `ctf sync [--quiet]` | Sync sessions with your private repo now (push and pull) |
+| `ctf remote [url] [--token-file F]` | Show, or set, the repo sessions sync with |
+| `ctf root` | Print the sessions folder |
 | `ctf slice [box]` | Re-process the recordings into `commands.jsonl` (run automatically by `stop`, `log` and `show`) |
 | `ctf setup` | Add the auto-join block to `~/.bashrc` |
 | `ctf init bash` | Print that block instead of adding it |
@@ -112,12 +149,14 @@ ctf stop                  # end the session
 Sessions are saved in `~/my_data/ctf-sessions/` on Pwnbox (its persistent folder), otherwise in `~/ctf-sessions/`. Set `CTF_HOME` to change this.
 
 ```
-~/ctf-sessions/Cicada/
-  session.json      # box name, start/stop times
-  events.jsonl      # marks, notes, dead ends, stars, tab open/close
-  commands.jsonl    # every command with its cleaned-up output (generated)
-  tabs/1.cast       # asciinema recording of tab 1 (replay: asciinema play tabs/1.cast)
-  tabs/1.cmds       # raw hook log of tab 1
+~/ctf-sessions/            # a git clone of your private sessions repo (once sync is set up)
+  .gitignore
+  Cicada/
+    session.json      # box name, start/stop times
+    events.jsonl      # marks, notes, dead ends, stars, tab open/close
+    commands.jsonl    # every command with its cleaned-up output (generated)
+    tabs/1.cast       # asciinema recording of tab 1 (replay: asciinema play tabs/1.cast)
+    tabs/1.cmds       # raw hook log of tab 1
 ```
 
 The active session is tracked in `~/.local/state/ctf/active`.
@@ -138,8 +177,8 @@ The active session is tracked in `~/.local/state/ctf/active`.
 ## Uninstall
 
 ```bash
-rm ~/.local/bin/ctf
-rm -rf ~/.local/state/ctf
+rm ~/.local/bin/ctf               # or: sudo rm /usr/local/bin/ctf (installer)
+rm -rf ~/.local/state/ctf ~/.local/share/ctf-tool
 ```
 
 Then delete the `# >>> ctf auto-join >>>` … `# <<< ctf auto-join <<<` block from `~/.bashrc`. Your sessions in `~/ctf-sessions/` stay until you delete them.
@@ -150,12 +189,12 @@ Then delete the `# >>> ctf auto-join >>>` … `# <<< ctf auto-join <<<` block fr
 .venv/bin/pytest -q
 ```
 
-The tests cover the slicer, plus full sessions driven in real terminals (pty): two tabs, auto-join, stop, and running without the venv on `PATH`.
+The tests cover the slicer; full sessions driven in real terminals (pty): two tabs, auto-join, stop, running without the venv on `PATH`; and sync between two machines through a local bare repo, including auto-sync during a live session.
 
 ## Roadmap
 
 - [x] Terminal recording (bash)
-- [ ] One-line Pwnbox install + `ctf sync` to a private git repo
+- [x] One-line Pwnbox install + `ctf sync` to a private git repo
 - [ ] Writeup builder (timeline → Markdown)
 - [ ] Screenshot folder watcher
 - [ ] Burp Suite extension ("Add to writeup", Repeater logging)
